@@ -12,3 +12,15 @@ class TodoError(Exception):
 
 class InvalidTaskError(TodoError):
     """Задачу нельзя создать с такими данными: например, пустой текст."""
+
+
+class ParseError(TodoError):
+    """Команду пользователя не удалось понять."""
+
+
+class NotFoundError(TodoError):
+    """Задачи с таким номером нет."""
+
+
+class StorageError(TodoError):
+    """Не получилось прочитать или записать файл с задачами."""
