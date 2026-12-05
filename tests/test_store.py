@@ -82,3 +82,12 @@ def test_select_keeps_creation_order() -> None:
 
 def test_select_without_conditions_returns_all_tasks() -> None:
     assert len(list(make_store().select())) == 3
+
+
+def test_store_survives_save_and_load() -> None:
+    store = TaskStore.from_dict(make_store().to_dict())
+
+    assert [task.id for task in store] == [1, 2, 3]
+    # Индексы после загрузки работают так же.
+    assert titles(store.select(tag="продукты")) == ["Купить молоко", "Купить хлеб"]
+    assert store.add(title="Ещё", list_name="дом", created_at=NOW).id == 4

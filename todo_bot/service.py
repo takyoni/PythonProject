@@ -2,11 +2,14 @@
 
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 
-from todo_bot.errors import ParseError, TodoError
+from todo_bot import storage
+from todo_bot.errors import ParseError, StorageError, TodoError
 from todo_bot.formatting import format_task, format_task_list
 from todo_bot.parsing import parse_add
 from todo_bot.queries import due_on, open_tasks
+from todo_bot.reminders import ReminderQueue, reminder_time
 from todo_bot.store import TaskStore
 
 HELP = "\n".join([
@@ -20,11 +23,22 @@ HELP = "\n".join([
 
 
 class TodoService:
-    """Хранит задачи всех чатов и отвечает на команды."""
+    """Хранит задачи всех чатов, отвечает на команды и выдаёт напоминания."""
 
-    def __init__(self) -> None:
+    def __init__(self, storage_path: Path | None = None) -> None:
+        """
+        storage_path — файл, в котором хранятся задачи. Если он None,
+        задачи живут только в памяти: так удобно в тестах.
+        """
+        self._storage_path = storage_path
         # Номер чата -> задачи этого чата. У каждого чата свои задачи.
-        self._stores: dict[int, TaskStore] = {}
+        self._stores: dict[int, TaskStore] = (
+            {} if storage_path is None else storage.load(storage_path)
+        )
+        # Номер чата -> расписание напоминаний этого чата.
+        self._queues: dict[int, ReminderQueue] = {
+            chat_id: ReminderQueue(store) for chat_id, store in self._stores.items()
+        }
 
     def handle(self, chat_id: int, text: str, now: datetime) -> str:
         """Обрабатывает одно сообщение и возвращает текст ответа."""
@@ -33,20 +47,53 @@ class TodoService:
         if handler is None:
             return f"Не знаю команду {command}.\n{HELP}"
         try:
-            return handler(self, chat_id, args.strip(), now)
+            reply = handler(self, chat_id, args.strip(), now)
         except TodoError as error:
             # Пользователь ошибся в команде. Отвечаем текстом ошибки, не падаем.
             return str(error)
+        return reply + self.save()
+
+    def due_reminders(self, now: datetime) -> list[tuple[int, str]]:
+        """Напоминания, время которых наступило: пары (номер чата, текст).
+
+        После этого нужно вызвать save(), чтобы отправленные напоминания
+        не повторились после перезапуска.
+        """
+        messages: list[tuple[int, str]] = []
+        for chat_id, queue in self._queues.items():
+            for task in queue.pop_due(now):
+                self._stores[chat_id].dismiss_reminder(task.id)
+                messages.append((chat_id, f"Напоминание: {format_task(task, now)}"))
+        return messages
+
+    def save(self) -> str:
+        """Записывает задачи в файл. Если не получилось, возвращает предупреждение."""
+        if self._storage_path is None:
+            return ""
+        try:
+            storage.save(self._storage_path, self._stores)
+        except StorageError as error:
+            # Задачи остались в памяти, бот продолжает работать.
+            return f"\nВнимание: {error}"
+        return ""
 
     def cmd_add(self, chat_id: int, args: str, now: datetime) -> str:
         draft = parse_add(args, now)
+        remind_at = None
+        if draft.deadline is not None:
+            remind_at = reminder_time(draft.deadline, now)
+        # Расписание берём до добавления задачи: для нового чата оно строится
+        # по задачам, которые уже есть, а новая задача попадёт в него строкой ниже.
+        queue = self._queue(chat_id)
         task = self._store(chat_id).add(
             title=draft.title,
             list_name=draft.list_name,
             created_at=now,
             tags=draft.tags,
             deadline=draft.deadline,
+            remind_at=remind_at,
         )
+        queue.schedule(task)
         return f"Добавил: {format_task(task, now)}"
 
     def cmd_list(self, chat_id: int, args: str, now: datetime) -> str:
@@ -90,6 +137,12 @@ class TodoService:
         if chat_id not in self._stores:
             self._stores[chat_id] = TaskStore()
         return self._stores[chat_id]
+
+    def _queue(self, chat_id: int) -> ReminderQueue:
+        """Расписание напоминаний чата."""
+        if chat_id not in self._queues:
+            self._queues[chat_id] = ReminderQueue(self._store(chat_id))
+        return self._queues[chat_id]
 
 
 def parse_number(args: str, command: str) -> int:

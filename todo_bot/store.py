@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
+from typing import Any
 
 from todo_bot.errors import NotFoundError
 from todo_bot.models import Task
@@ -33,6 +34,7 @@ class TaskStore:
         created_at: datetime,
         tags: Iterable[str] = (),
         deadline: datetime | None = None,
+        remind_at: datetime | None = None,
     ) -> Task:
         """Создаёт задачу и добавляет её в словарь и в индексы."""
         task = Task(
@@ -42,12 +44,10 @@ class TaskStore:
             created_at=created_at,
             tags=frozenset(tags),
             deadline=deadline,
+            remind_at=remind_at,
         )
         self._next_id += 1
-        self._tasks[task.id] = task
-        self._by_list.setdefault(task.list_name, set()).add(task.id)
-        for tag in task.tags:
-            self._by_tag.setdefault(tag, set()).add(task.id)
+        self._add_to_indexes(task)
         return task
 
     def get(self, task_id: int) -> Task:
@@ -57,9 +57,19 @@ class TaskStore:
             raise NotFoundError(f"Задачи №{task_id} нет")
         return task
 
+    def find(self, task_id: int) -> Task | None:
+        """Задача по номеру или None, если её нет."""
+        return self._tasks.get(task_id)
+
     def mark_done(self, task_id: int, moment: datetime) -> Task:
         """Отмечает задачу выполненной и возвращает её новую версию."""
         task = replace(self.get(task_id), done_at=moment)
+        self._tasks[task_id] = task
+        return task
+
+    def dismiss_reminder(self, task_id: int) -> Task:
+        """Отменяет напоминание: оно уже отправлено."""
+        task = replace(self.get(task_id), remind_at=None)
         self._tasks[task_id] = task
         return task
 
@@ -93,6 +103,30 @@ class TaskStore:
             # поэтому номера сортируем.
             for task_id in sorted(ids):
                 yield self._tasks[task_id]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Превращает хранилище в словарь для записи в файл."""
+        return {
+            "next_id": self._next_id,
+            "tasks": [task.to_dict() for task in self._tasks.values()],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TaskStore":
+        # TaskStore в кавычках: класс ещё не до конца определён, когда читается эта строка.
+        """Собирает хранилище обратно из словаря, прочитанного из файла."""
+        store = cls()
+        for raw_task in data["tasks"]:
+            store._add_to_indexes(Task.from_dict(raw_task))
+        store._next_id = int(data["next_id"])
+        return store
+
+    def _add_to_indexes(self, task: Task) -> None:
+        """Кладёт задачу в словарь и регистрирует её номера в индексах."""
+        self._tasks[task.id] = task
+        self._by_list.setdefault(task.list_name, set()).add(task.id)
+        for tag in task.tags:
+            self._by_tag.setdefault(tag, set()).add(task.id)
 
     def __iter__(self) -> Iterator[Task]:
         return iter(self._tasks.values())

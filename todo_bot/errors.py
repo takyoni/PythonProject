@@ -20,3 +20,7 @@ class ParseError(TodoError):
 
 class NotFoundError(TodoError):
     """Задачи с таким номером нет."""
+
+
+class StorageError(TodoError):
+    """Не получилось прочитать или записать файл с задачами."""

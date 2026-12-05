@@ -52,3 +52,15 @@ def test_empty_title_is_rejected() -> None:
 
 def test_invalid_task_error_is_todo_error() -> None:
     assert issubclass(InvalidTaskError, TodoError)
+
+
+def test_task_survives_save_and_load() -> None:
+    task = replace(
+        make_task(),
+        tags=frozenset({"продукты"}),
+        deadline=NOW,
+        remind_at=NOW,
+        done_at=NOW,
+    )
+
+    assert Task.from_dict(task.to_dict()) == task
