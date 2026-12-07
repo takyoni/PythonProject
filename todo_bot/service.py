@@ -9,7 +9,7 @@ from todo_bot.errors import ParseError, StorageError, TodoError
 from todo_bot.formatting import format_task, format_task_list
 from todo_bot.parsing import parse_add
 from todo_bot.queries import due_on, open_tasks
-from todo_bot.reminders import ReminderQueue, reminder_time
+from todo_bot.reminders import Reminder, ReminderQueue, reminder_time
 from todo_bot.store import TaskStore
 
 HELP = "\n".join([
@@ -39,6 +39,8 @@ class TodoService:
         self._queues: dict[int, ReminderQueue] = {
             chat_id: ReminderQueue(store) for chat_id, store in self._stores.items()
         }
+        # Напоминания, которые пора отправить. Они ждут здесь, пока не отправятся.
+        self._outbox: list[Reminder] = []
 
     def handle(self, chat_id: int, text: str, now: datetime) -> str:
         """Обрабатывает одно сообщение и возвращает текст ответа."""
@@ -53,18 +55,22 @@ class TodoService:
             return str(error)
         return reply + self.save()
 
-    def due_reminders(self, now: datetime) -> list[tuple[int, str]]:
-        """Напоминания, время которых наступило: пары (номер чата, текст).
+    def due_reminders(self, now: datetime) -> list[Reminder]:
+        """Напоминания, которые пора отправить.
 
-        После этого нужно вызвать save(), чтобы отправленные напоминания
-        не повторились после перезапуска.
+        Напоминание остаётся в списке, пока бот не сообщит через mark_sent(),
+        что оно отправлено. Поэтому сбой сети в момент отправки ничего не теряет.
         """
-        messages: list[tuple[int, str]] = []
         for chat_id, queue in self._queues.items():
             for task in queue.pop_due(now):
-                self._stores[chat_id].dismiss_reminder(task.id)
-                messages.append((chat_id, f"Напоминание: {format_task(task, now)}"))
-        return messages
+                text = f"Напоминание: {format_task(task, now)}"
+                self._outbox.append(Reminder(chat_id, task.id, text))
+        return list(self._outbox)
+
+    def mark_sent(self, reminder: Reminder) -> None:
+        """Помечает напоминание отправленным, чтобы оно не повторилось после перезапуска."""
+        self._outbox.remove(reminder)
+        self._stores[reminder.chat_id].dismiss_reminder(reminder.task_id)
 
     def save(self) -> str:
         """Записывает задачи в файл. Если не получилось, возвращает предупреждение."""
@@ -130,7 +136,8 @@ class TodoService:
         return f"Удалена: {format_task(task, now)}"
 
     def cmd_help(self, chat_id: int, args: str, now: datetime) -> str:
-        return HELP
+        # Номер чата нужен, чтобы разрешить боту отвечать (TODO_ALLOWED_CHATS).
+        return f"{HELP}\n\nНомер этого чата: {chat_id}"
 
     def _store(self, chat_id: int) -> TaskStore:
         """Задачи чата. Если чат пишет впервые, для него создаётся пустое хранилище."""

@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+todo-bot = "todo_bot.bot:main"
+
 [project.optional-dependencies]
 dev = [
     "mypy>=1.11",
