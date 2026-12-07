@@ -1,6 +1,7 @@
 """Напоминания о сроках."""
 
 import heapq
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from todo_bot.models import Task
@@ -8,6 +9,15 @@ from todo_bot.store import TaskStore
 
 # За сколько до срока напоминать.
 REMIND_BEFORE = timedelta(hours=1)
+
+
+@dataclass(frozen=True)
+class Reminder:
+    """Напоминание, которое пора отправить."""
+
+    chat_id: int
+    task_id: int
+    text: str
 
 
 def reminder_time(deadline: datetime, now: datetime) -> datetime:

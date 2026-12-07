@@ -94,10 +94,13 @@ def test_reminder_comes_an_hour_before_deadline() -> None:
 
     # За час до срока ещё рано, в час напоминания — пора.
     assert service.due_reminders(datetime(2026, 12, 6, 16, 59)) == []
-    assert service.due_reminders(datetime(2026, 12, 6, 17, 0)) == [
+    reminders = service.due_reminders(datetime(2026, 12, 6, 17, 0))
+    assert [(reminder.chat_id, reminder.text) for reminder in reminders] == [
         (1, "Напоминание: №1 Позвонить маме — до 06.12 18:00"),
     ]
-    # Одно напоминание приходит один раз.
+    # Пока отправка не подтверждена, напоминание ждёт в списке и не дублируется.
+    assert service.due_reminders(datetime(2026, 12, 6, 17, 5)) == reminders
+    service.mark_sent(reminders[0])
     assert service.due_reminders(datetime(2026, 12, 6, 17, 5)) == []
 
 
@@ -107,17 +110,37 @@ def test_reminder_is_not_repeated_after_restart(tmp_path: Path) -> None:
     service.handle(1, "/add дом Позвонить маме через 2ч", NOW)
     service.handle(2, "/add работа Проверить почту через 3ч", NOW)
 
-    # Перезапуск: напоминание из первого чата пришло и осталось в файле отменённым.
+    # Перезапуск: напоминание из первого чата отправлено и осталось в файле отменённым.
     first = TodoService(path)
-    due = first.due_reminders(NOW + timedelta(hours=1, minutes=1))
-    assert [chat_id for chat_id, _ in due] == [1]
+    reminders = first.due_reminders(NOW + timedelta(hours=1, minutes=1))
+    assert [reminder.chat_id for reminder in reminders] == [1]
+    first.mark_sent(reminders[0])
     first.save()
 
     # Снова перезапуск: пришло напоминание из второго чата, первое не повторилось.
     second = TodoService(path)
-    due = second.due_reminders(NOW + timedelta(hours=2, minutes=1))
-    assert [chat_id for chat_id, _ in due] == [2]
-    assert second.due_reminders(NOW + timedelta(days=1)) == []
+    reminders = second.due_reminders(NOW + timedelta(hours=2, minutes=1))
+    assert [reminder.chat_id for reminder in reminders] == [2]
+    second.mark_sent(reminders[0])
+    second.save()
+    assert TodoService(path).due_reminders(NOW + timedelta(days=1)) == []
+
+
+def test_unsent_reminder_survives_restart(tmp_path: Path) -> None:
+    # Бот собрал напоминание, но не успел отправить (сбой сети) и был перезапущен.
+    path = tmp_path / "tasks.json"
+    service = TodoService(path)
+    service.handle(1, "/add дом Позвонить маме через 2ч", NOW)
+    moment = NOW + timedelta(hours=1, minutes=5)
+    service.due_reminders(moment)
+    service.save()
+
+    restarted = TodoService(path)
+    reminders = restarted.due_reminders(moment)
+
+    assert [reminder.text for reminder in reminders] == [
+        "Напоминание: №1 Позвонить маме — до 05.12 14:00",
+    ]
 
 
 def test_tasks_survive_restart(tmp_path: Path) -> None:
