@@ -8,7 +8,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from todo_bot.bot import RETRY_SECONDS, answer_update, extract_message, fit_message, run
+from todo_bot import bot
+from todo_bot.bot import (
+    RETRY_SECONDS,
+    answer_update,
+    extract_message,
+    fit_message,
+    main,
+    run,
+    send_reminders,
+)
 from todo_bot.errors import RateLimited, TelegramError, TelegramFatal
 from todo_bot.service import TodoService
 from todo_bot.settings import Settings
@@ -195,3 +204,47 @@ def test_long_reply_is_cut_to_telegram_limit() -> None:
 
     assert fit_message(short) is short
     assert len(fit_message("а" * 5000)) == 4096
+
+
+def test_reminder_is_sent_even_if_save_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Папки для файла нет, поэтому после отправки сохранение не удаётся.
+    service = TodoService(tmp_path / "нет-папки" / "tasks.json")
+    service.handle(1, "/add дом Позвонить маме через 2ч", NOW)
+    api = FakeTelegram()
+    api.replies += [None]
+
+    send_reminders(service, "1:abc", REMIND_TIME, api)
+
+    assert api.sent == [(1, REMINDER_TEXT)]
+    assert "Не получилось записать" in capsys.readouterr().out
+
+
+def test_main_refuses_to_start_without_settings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TODO_TIMEZONE", raising=False)
+
+    assert main() == 1
+
+    # Сообщение называет переменную, которую нужно задать.
+    assert "TELEGRAM_BOT_TOKEN" in capsys.readouterr().err
+
+
+def test_main_stops_on_fatal_telegram_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:abc")
+    monkeypatch.setenv("TODO_TIMEZONE", "Asia/Yekaterinburg")
+    monkeypatch.setenv("TODO_STORAGE", str(tmp_path / "tasks.json"))
+
+    def fake_run(service: TodoService, settings: Settings) -> None:
+        raise TelegramFatal("Telegram: Unauthorized")
+
+    monkeypatch.setattr(bot, "run", fake_run)
+
+    assert main() == 1
+
+    assert "Unauthorized" in capsys.readouterr().err

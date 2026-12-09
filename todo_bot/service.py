@@ -8,7 +8,7 @@ from todo_bot import storage
 from todo_bot.errors import ParseError, StorageError, TodoError
 from todo_bot.formatting import format_task, format_task_list
 from todo_bot.parsing import parse_add
-from todo_bot.queries import due_on, open_tasks
+from todo_bot.queries import due_on, open_tasks, overdue
 from todo_bot.reminders import Reminder, ReminderQueue, reminder_time
 from todo_bot.store import TaskStore
 
@@ -17,6 +17,7 @@ HELP = "\n".join([
     "    Срок пишется в конце: завтра, завтра 18:00, 25.12 18:00 или через 2ч.",
     "/list [список] [#тег] — открытые задачи, все или по списку и тегу.",
     "/today — задачи со сроком на сегодня.",
+    "/overdue — просроченные задачи.",
     "/done номер — отметить задачу выполненной.",
     "/del номер — удалить задач.",
 ])
@@ -122,6 +123,10 @@ class TodoService:
         tasks = due_on(open_tasks(self._store(chat_id)), now.date())
         return format_task_list("На сегодня", tasks, now)
 
+    def cmd_overdue(self, chat_id: int, args: str, now: datetime) -> str:
+        tasks = overdue(open_tasks(self._store(chat_id)), now)
+        return format_task_list("Просроченные", tasks, now)
+
     def cmd_done(self, chat_id: int, args: str, now: datetime) -> str:
         task_id = parse_number(args, "/done")
         task = self._store(chat_id).get(task_id)
@@ -165,6 +170,7 @@ COMMANDS: dict[str, Callable[[TodoService, int, str, datetime], str]] = {
     "/add": TodoService.cmd_add,
     "/list": TodoService.cmd_list,
     "/today": TodoService.cmd_today,
+    "/overdue": TodoService.cmd_overdue,
     "/done": TodoService.cmd_done,
     "/del": TodoService.cmd_del,
     "/start": TodoService.cmd_help,
