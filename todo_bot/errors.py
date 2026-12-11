@@ -28,20 +28,3 @@ class StorageError(TodoError):
 
 class ConfigError(TodoError):
     """Настройки заданы неверно, бот не может запуститься."""
-
-
-class TelegramError(TodoError):
-    """Telegram недоступен или ответил ошибкой."""
-
-
-class RateLimited(TelegramError):
-    """Слишком много запросов: Telegram просит подождать."""
-
-    def __init__(self, seconds: int) -> None:
-        super().__init__(f"Слишком много запросов, Telegram просит подождать {seconds} с")
-        self.seconds = seconds
-
-
-class TelegramFatal(TelegramError):
-    """Ошибка, с которой бот сам не справится: токен неверный или с тем же
-    токеном уже работает второй бот. Остаётся остановиться и объяснить причину."""

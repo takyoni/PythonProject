@@ -8,7 +8,11 @@ version = "0.1.0"
 description = "Телеграм-бот для списков задач с напоминаниями"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+# Версия aiogram закреплена: 3.34 падает при импорте на Python 3.11.
+dependencies = [
+    "aiogram~=3.31.0",
+    "aiohttp-socks~=0.12.0",
+]
 
 [project.scripts]
 todo-bot = "todo_bot.bot:main"

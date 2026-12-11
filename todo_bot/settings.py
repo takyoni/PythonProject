@@ -8,6 +8,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from todo_bot.errors import ConfigError
 
+# С чего может начинаться адрес прокси.
+PROXY_SCHEMES = ("http://", "https://", "socks4://", "socks4a://", "socks5://")
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -21,6 +24,8 @@ class Settings:
     timezone: ZoneInfo
     # Файл, в котором хранятся задачи.
     storage_path: Path
+    # Прокси для связи с Telegram, например socks5://127.0.0.1:1080. None — без прокси.
+    proxy: str | None = None
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
@@ -63,4 +68,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         ) from None
 
     storage_path = Path(environ.get("TODO_STORAGE", "tasks.json"))
-    return Settings(token, allowed_chats, timezone, storage_path)
+
+    proxy = environ.get("TELEGRAM_PROXY", "").strip() or None
+    if proxy is not None and not proxy.startswith(PROXY_SCHEMES):
+        raise ConfigError(
+            "TELEGRAM_PROXY задан неверно. Нужен адрес вида "
+            "socks5://127.0.0.1:1080 или http://user:пароль@proxy:3128."
+        )
+
+    return Settings(token, allowed_chats, timezone, storage_path, proxy)

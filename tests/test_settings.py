@@ -30,6 +30,14 @@ def test_allowed_chats_and_storage_path() -> None:
     assert settings.storage_path == Path("data/tasks.json")
 
 
+def test_proxy_is_optional() -> None:
+    assert load_settings(GOOD).proxy is None
+
+    settings = load_settings({**GOOD, "TELEGRAM_PROXY": " socks5://127.0.0.1:1080 "})
+
+    assert settings.proxy == "socks5://127.0.0.1:1080"
+
+
 @pytest.mark.parametrize(
     ("changes", "variable"),
     [
@@ -37,6 +45,7 @@ def test_allowed_chats_and_storage_path() -> None:
         ({"TODO_TIMEZONE": ""}, "TODO_TIMEZONE"),
         ({"TODO_TIMEZONE": "Mars/Olympus"}, "TODO_TIMEZONE"),
         ({"TODO_ALLOWED_CHATS": "123, abc"}, "TODO_ALLOWED_CHATS"),
+        ({"TELEGRAM_PROXY": "127.0.0.1:1080"}, "TELEGRAM_PROXY"),
     ],
 )
 def test_bad_settings_name_the_variable(changes: dict[str, str], variable: str) -> None:
