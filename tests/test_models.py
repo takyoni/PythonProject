@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 
 from todo_bot.errors import InvalidTaskError, TodoError
-from todo_bot.models import Task
+from todo_bot.models import Task, task_from_dict, task_to_dict
 
 NOW = datetime(2026, 12, 1, 12, 0)
 
@@ -50,6 +50,11 @@ def test_empty_title_is_rejected() -> None:
         make_task(title="   ")
 
 
+def test_empty_list_name_is_rejected() -> None:
+    with pytest.raises(InvalidTaskError):
+        replace(make_task(), list_name="   ")
+
+
 def test_invalid_task_error_is_todo_error() -> None:
     assert issubclass(InvalidTaskError, TodoError)
 
@@ -63,4 +68,4 @@ def test_task_survives_save_and_load() -> None:
         done_at=NOW,
     )
 
-    assert Task.from_dict(task.to_dict()) == task
+    assert task_from_dict(task_to_dict(task)) == task

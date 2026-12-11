@@ -41,12 +41,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     if ":" not in token:
         raise ConfigError("Задайте TELEGRAM_BOT_TOKEN — токен бота, полученный у @BotFather.")
 
-    allowed_chats: frozenset[int] = frozenset()
+    allowed_chats: set[int] = set()
     raw_chats = environ.get("TODO_ALLOWED_CHATS", "").strip()
     if raw_chats:
-        names = [name.strip() for name in raw_chats.split(",")]
         try:
-            allowed_chats = frozenset(int(name) for name in names)
+            for name in raw_chats.split(","):
+                allowed_chats.add(int(name.strip()))
         except ValueError:
             raise ConfigError(
                 "TODO_ALLOWED_CHATS — номера чатов через запятую, "
@@ -76,4 +76,4 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             "socks5://127.0.0.1:1080 или http://user:пароль@proxy:3128."
         )
 
-    return Settings(token, allowed_chats, timezone, storage_path, proxy)
+    return Settings(token, frozenset(allowed_chats), timezone, storage_path, proxy)

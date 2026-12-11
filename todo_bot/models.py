@@ -31,46 +31,55 @@ class Task:
         """Вызывается сразу после создания объекта: проверяем данные."""
         if not self.title.strip():
             raise InvalidTaskError("текст задачи не может быть пустым")
+        if not self.list_name.strip():
+            raise InvalidTaskError("имя списка не может быть пустым")
 
     @property
     def is_done(self) -> bool:
         """Задача выполнена, если отмечено время выполнения."""
         return self.done_at is not None
 
-    def to_dict(self) -> dict[str, Any]:
-        """Превращает задачу в словарь, который умеет записывать json."""
-        return {
-            "id": self.id,
-            "title": self.title,
-            "list_name": self.list_name,
-            "created_at": self.created_at.isoformat(),
-            "tags": sorted(self.tags),
-            "deadline": to_text(self.deadline),
-            "remind_at": to_text(self.remind_at),
-            "done_at": to_text(self.done_at),
-        }
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Task":
-        # Task в кавычках: класс ещё не до конца определён, когда читается эта строка.
-        """Собирает задачу обратно из словаря, прочитанного из файла."""
-        return cls(
-            id=int(data["id"]),
-            title=str(data["title"]),
-            list_name=str(data["list_name"]),
-            created_at=datetime.fromisoformat(data["created_at"]),
-            tags=frozenset(str(tag) for tag in data["tags"]),
-            deadline=to_moment(data["deadline"]),
-            remind_at=to_moment(data["remind_at"]),
-            done_at=to_moment(data["done_at"]),
-        )
+def task_to_dict(task: Task) -> dict[str, Any]:
+    """Превращает задачу в словарь, который умеет записывать json."""
+    return {
+        "id": task.id,
+        "title": task.title,
+        "list_name": task.list_name,
+        "created_at": task.created_at.isoformat(),
+        "tags": sorted(task.tags),
+        "deadline": to_text(task.deadline),
+        "remind_at": to_text(task.remind_at),
+        "done_at": to_text(task.done_at),
+    }
+
+
+def task_from_dict(data: dict[str, Any]) -> Task:
+    """Собирает задачу обратно из словаря, прочитанного из файла."""
+    tags = set()
+    for tag in data["tags"]:
+        tags.add(str(tag))
+    return Task(
+        id=int(data["id"]),
+        title=str(data["title"]),
+        list_name=str(data["list_name"]),
+        created_at=datetime.fromisoformat(data["created_at"]),
+        tags=frozenset(tags),
+        deadline=to_moment(data["deadline"]),
+        remind_at=to_moment(data["remind_at"]),
+        done_at=to_moment(data["done_at"]),
+    )
 
 
 def to_text(moment: datetime | None) -> str | None:
     """Момент времени -> строка для файла. None остаётся None."""
-    return None if moment is None else moment.isoformat()
+    if moment is None:
+        return None
+    return moment.isoformat()
 
 
 def to_moment(text: str | None) -> datetime | None:
     """Строка из файла -> момент времени. None остаётся None."""
-    return None if text is None else datetime.fromisoformat(text)
+    if text is None:
+        return None
+    return datetime.fromisoformat(text)

@@ -7,7 +7,7 @@
 """
 
 from collections.abc import Iterable, Iterator
-from datetime import date, datetime
+from datetime import date
 
 from todo_bot.models import Task
 
@@ -23,11 +23,4 @@ def due_on(tasks: Iterable[Task], day: date) -> Iterator[Task]:
     """Задачи со сроком в заданный день."""
     for task in tasks:
         if task.deadline is not None and task.deadline.date() == day:
-            yield task
-
-
-def overdue(tasks: Iterable[Task], now: datetime) -> Iterator[Task]:
-    """Невыполненные задачи, у которых срок уже прошёл."""
-    for task in tasks:
-        if task.deadline is not None and task.deadline < now and not task.is_done:
             yield task
