@@ -1,7 +1,6 @@
 """Проверки отправки напоминаний. Telegram заменён функцией-заглушкой."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -9,27 +8,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
-from aiogram.methods import GetMe
 
-from todo_bot.bot import (
-    CHECK_SECONDS,
-    RETRY_SECONDS,
-    fit_message,
-    make_bot,
-    run_reminders,
-    send_due_reminders,
-)
+from todo_bot.bot import fit_message, make_bot, send_due_reminders
 from todo_bot.service import TodoService
 from todo_bot.settings import Settings
 
 NOW = datetime(2026, 12, 11, 12, 0)
 REMIND_TIME = NOW + timedelta(hours=1)
 REMINDER_TEXT = "Напоминание: №1 Позвонить маме — до 11.12 14:00"
-
-
-class StopTest(Exception):
-    """Заготовки кончились: эта ошибка останавливает цикл в тесте."""
 
 
 class FakeSend:
@@ -56,17 +42,6 @@ def service_with_reminder(tmp_path: Path) -> TodoService:
     return service
 
 
-def fake_sleep(sleeps: list[float], calls_before_stop: int) -> Callable[[float], Awaitable[None]]:
-    """Подмена ожидания: записывает секунды, а после N вызовов останавливает цикл."""
-
-    async def sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        if len(sleeps) >= calls_before_stop:
-            raise StopTest
-
-    return sleep
-
-
 def test_due_reminders_are_sent_and_marked(tmp_path: Path) -> None:
     service = service_with_reminder(tmp_path)
     send = FakeSend()
@@ -78,66 +53,18 @@ def test_due_reminders_are_sent_and_marked(tmp_path: Path) -> None:
     assert send.sent == [(1, REMINDER_TEXT)]
 
 
-def test_reminder_is_retried_after_network_error(tmp_path: Path) -> None:
+def test_failed_reminder_is_not_marked_as_sent(tmp_path: Path) -> None:
     service = service_with_reminder(tmp_path)
-    send = FakeSend(TelegramNetworkError(method=GetMe(), message="нет сети"))
-    sleeps: list[float] = []
+    failing = FakeSend(OSError("нет сети"))
 
-    with pytest.raises(StopTest):
-        asyncio.run(
-            run_reminders(
-                service,
-                make_settings(tmp_path),
-                send,
-                sleep=fake_sleep(sleeps, 3),
-                clock=lambda: REMIND_TIME,
-            )
-        )
+    with pytest.raises(OSError):
+        asyncio.run(send_due_reminders(service, REMIND_TIME, failing))
 
-    # Первая отправка не удалась. Бот подождал, и напоминание дошло со второй попытки.
-    assert send.sent == [(1, REMINDER_TEXT)]
-    assert sleeps == [RETRY_SECONDS, CHECK_SECONDS, CHECK_SECONDS]
-
-
-def test_rate_limit_waits_as_long_as_telegram_asks(tmp_path: Path) -> None:
-    service = service_with_reminder(tmp_path)
-    send = FakeSend(TelegramRetryAfter(method=GetMe(), message="Too Many Requests", retry_after=12))
-    sleeps: list[float] = []
-
-    with pytest.raises(StopTest):
-        asyncio.run(
-            run_reminders(
-                service,
-                make_settings(tmp_path),
-                send,
-                sleep=fake_sleep(sleeps, 3),
-                clock=lambda: REMIND_TIME,
-            )
-        )
+    # Напоминание осталось в списке: следующая попытка его отправит.
+    send = FakeSend()
+    asyncio.run(send_due_reminders(service, REMIND_TIME, send))
 
     assert send.sent == [(1, REMINDER_TEXT)]
-    assert sleeps == [12, CHECK_SECONDS, CHECK_SECONDS]
-
-
-def test_reminder_loop_survives_proxy_failure(tmp_path: Path) -> None:
-    # Нерабочий прокси поднимает ошибку библиотеки, а не ошибку Telegram.
-    service = service_with_reminder(tmp_path)
-    send = FakeSend(OSError("Couldn't connect to proxy"))
-    sleeps: list[float] = []
-
-    with pytest.raises(StopTest):
-        asyncio.run(
-            run_reminders(
-                service,
-                make_settings(tmp_path),
-                send,
-                sleep=fake_sleep(sleeps, 2),
-                clock=lambda: REMIND_TIME,
-            )
-        )
-
-    assert send.sent == []
-    assert sleeps == [RETRY_SECONDS, CHECK_SECONDS]
 
 
 def test_long_reply_is_cut_to_telegram_limit() -> None:

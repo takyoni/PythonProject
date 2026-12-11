@@ -35,13 +35,9 @@ def test_list_and_tags_are_lowercased() -> None:
         ("дом Купить молоко завтра 18:00", datetime(2026, 12, 6, 18, 0)),
         ("дом Купить молоко сегодня 9:30", datetime(2026, 12, 5, 9, 30)),
         ("дом Купить молоко послезавтра 00:00", datetime(2026, 12, 7, 0, 0)),
-        ("дом Купить молоко 25.12 18:00", datetime(2026, 12, 25, 18, 0)),
         ("дом Позвонить через 30м", NOW + timedelta(minutes=30)),
         ("дом Позвонить через 2ч", NOW + timedelta(hours=2)),
         ("дом Позвонить через 1д", NOW + timedelta(days=1)),
-        # Без времени берётся 9:00.
-        ("дом Купить молоко завтра", datetime(2026, 12, 6, 9, 0)),
-        ("дом Поздравить 01.01", datetime(2027, 1, 1, 9, 0)),
     ],
 )
 def test_deadline_forms(text: str, deadline: datetime | None) -> None:
@@ -52,10 +48,11 @@ def test_deadline_forms(text: str, deadline: datetime | None) -> None:
     "title",
     [
         "Завтра экзамен",
+        "Купить молоко завтра",
+        "Купить молоко 25.12 18:00",
         "Пройти через лес",
         "через 5 попугаев",
         "Созвон в 18:00",
-        "25.12 что-то",
     ],
 )
 def test_words_that_look_like_deadline_stay_in_title(title: str) -> None:
@@ -83,7 +80,6 @@ def test_deadline_goes_before_tags() -> None:
         "дом завтра 18:00",
         "дом через 2ч",
         "дом Купить завтра 25:00",
-        "дом Купить 32.05 10:00",
     ],
 )
 def test_bad_command_raises_parse_error(text: str) -> None:

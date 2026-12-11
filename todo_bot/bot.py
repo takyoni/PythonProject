@@ -5,7 +5,6 @@ import logging
 import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from functools import partial
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -25,8 +24,6 @@ MAX_MESSAGE_CHARS = 4096
 
 # Функция «отправить текст в чат». Тесты подставляют вместо неё свою.
 Send = Callable[[int, str], Awaitable[None]]
-# Функция «подождать N секунд».
-Sleep = Callable[[float], Awaitable[None]]
 
 
 def now_in(settings: Settings) -> datetime:
@@ -71,6 +68,7 @@ async def serve(bot: Bot, service: TodoService, settings: Settings) -> None:
     """Принимает сообщения и отправляет напоминания, пока бот не остановят."""
     dispatcher = Dispatcher()
 
+    # Функция объявлена здесь, а не сверху файла, чтобы видеть service и settings.
     @dispatcher.message()
     async def on_message(message: Message) -> None:
         # Чужим чатам не отвечаем. На сообщения без текста тоже.
@@ -87,26 +85,14 @@ async def serve(bot: Bot, service: TodoService, settings: Settings) -> None:
     await dispatcher.start_polling(bot)
 
 
-async def run_reminders(
-    service: TodoService,
-    settings: Settings,
-    send: Send,
-    sleep: Sleep = asyncio.sleep,
-    clock: Callable[[], datetime] | None = None,
-) -> None:
-    """Работает бесконечно: отправляет напоминания, время которых наступило.
-
-    sleep и clock нужны тестам: туда подставляют подмены вместо настоящего
-    ожидания и времени.
-    """
-    if clock is None:
-        clock = partial(now_in, settings)
+async def run_reminders(service: TodoService, settings: Settings, send: Send) -> None:
+    """Работает бесконечно: каждые CHECK_SECONDS секунд отправляет напоминания."""
     while True:
         try:
-            await send_due_reminders(service, clock(), send)
+            await send_due_reminders(service, now_in(settings), send)
         except TelegramRetryAfter as error:
             # Telegram просит подождать. Напоминание осталось в списке и уйдёт дальше.
-            await sleep(error.retry_after)
+            await asyncio.sleep(error.retry_after)
         except Exception as error:
             # Цикл не должен останавливаться молча: пишем об ошибке и пробуем снова.
             print(
@@ -114,8 +100,8 @@ async def run_reminders(
                 f" Новая попытка через {RETRY_SECONDS} с.",
                 flush=True,
             )
-            await sleep(RETRY_SECONDS)
-        await sleep(CHECK_SECONDS)
+            await asyncio.sleep(RETRY_SECONDS)
+        await asyncio.sleep(CHECK_SECONDS)
 
 
 async def send_due_reminders(service: TodoService, now: datetime, send: Send) -> None:

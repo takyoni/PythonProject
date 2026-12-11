@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from types import TracebackType
 from typing import IO, Any
 
 from todo_bot.errors import InvalidTaskError, StorageError
@@ -27,21 +26,19 @@ class AtomicWrite:
         self._tmp_path = path.with_name(path.name + ".tmp")
 
     def __enter__(self) -> IO[str]:
+        """Начало блока with: открываем временный файл и отдаём его."""
         self._file = self._tmp_path.open("w", encoding="utf-8")
         return self._file
 
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        # Ничего не возвращаем (то есть None): ошибка из блока не заглушается
-        # и идёт дальше.
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        """Конец блока with. В exc_type лежит тип ошибки или None, если ошибки не было."""
         self._file.close()
         if exc_type is None:
+            # Ошибки не было: временный файл одним действием заменяет основной.
             self._tmp_path.replace(self._path)
         else:
+            # Была ошибка: удаляем временный файл, основной остаётся прежним.
+            # Ничего не возвращаем, поэтому сама ошибка идёт дальше, а не глушится.
             self._tmp_path.unlink(missing_ok=True)
 
 
@@ -49,7 +46,9 @@ def save(path: Path, stores: dict[int, TaskStore]) -> None:
     """Записывает задачи всех чатов в файл. Файл заменяется целиком."""
     # У ключей объекта в JSON бывают только строки, поэтому номер чата
     # превращаем в строку.
-    data = {str(chat_id): store.to_dict() for chat_id, store in stores.items()}
+    data: dict[str, Any] = {}
+    for chat_id, store in stores.items():
+        data[str(chat_id)] = store.to_dict()
     try:
         with AtomicWrite(path) as file:
             json.dump(data, file, ensure_ascii=False)

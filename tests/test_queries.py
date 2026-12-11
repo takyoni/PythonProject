@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from datetime import datetime
 
 from todo_bot.models import Task
-from todo_bot.queries import due_on, open_tasks, overdue
+from todo_bot.queries import due_on, open_tasks
 
 NOW = datetime(2026, 12, 5, 12, 0)
 YESTERDAY = datetime(2026, 12, 4, 18, 0)
@@ -29,10 +29,6 @@ def test_open_tasks_skips_done() -> None:
 
 def test_due_on_keeps_only_that_day() -> None:
     assert [task.id for task in due_on(make_tasks(), NOW.date())] == [1, 5]
-
-
-def test_overdue_keeps_only_missed_open_tasks() -> None:
-    assert [task.id for task in overdue(make_tasks(), NOW)] == [2]
 
 
 def test_functions_chain_into_pipeline() -> None:

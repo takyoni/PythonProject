@@ -2,8 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from todo_bot.reminders import ReminderQueue, reminder_time
-from todo_bot.store import TaskStore
+from todo_bot.store import TaskStore, reminder_time
 
 NOW = datetime(2026, 12, 5, 12, 0)
 DEADLINE = NOW + timedelta(hours=3)
@@ -40,7 +39,7 @@ def make_store() -> TaskStore:
 
 
 def test_pop_due_returns_tasks_whose_time_has_come() -> None:
-    queue = ReminderQueue(make_store())
+    queue = make_store().reminders
 
     assert queue.pop_due(NOW) == []
     assert [task.title for task in queue.pop_due(NOW + timedelta(hours=1))] == ["Позвонить"]
@@ -48,34 +47,34 @@ def test_pop_due_returns_tasks_whose_time_has_come() -> None:
     assert queue.pop_due(NOW + timedelta(hours=1)) == []
 
 
-def test_queue_is_built_from_store() -> None:
-    # После перезапуска расписание собирается заново из сохранённых задач.
-    assert len(ReminderQueue(make_store())) == 2
+def test_reminder_is_scheduled_when_task_is_added() -> None:
+    # У двух задач из трёх есть напоминание.
+    assert len(make_store().reminders) == 2
 
 
 def test_done_task_is_not_reminded() -> None:
     store = make_store()
-    queue = ReminderQueue(store)
 
     store.mark_done(1, NOW)
 
-    assert [task.title for task in queue.pop_due(NOW + timedelta(hours=5))] == ["Купить молоко"]
+    due = store.reminders.pop_due(NOW + timedelta(hours=5))
+    assert [task.title for task in due] == ["Купить молоко"]
 
 
 def test_deleted_task_is_not_reminded() -> None:
     store = make_store()
-    queue = ReminderQueue(store)
 
     store.delete(2)
 
-    assert [task.title for task in queue.pop_due(NOW + timedelta(days=1))] == ["Позвонить"]
+    due = store.reminders.pop_due(NOW + timedelta(days=1))
+    assert [task.title for task in due] == ["Позвонить"]
 
 
 def test_dismissed_reminder_is_not_repeated() -> None:
     # Запись в куче осталась, но задача говорит, что напоминание уже не нужно.
     store = make_store()
-    queue = ReminderQueue(store)
 
     store.dismiss_reminder(1)
 
-    assert [task.title for task in queue.pop_due(NOW + timedelta(days=1))] == ["Купить молоко"]
+    due = store.reminders.pop_due(NOW + timedelta(days=1))
+    assert [task.title for task in due] == ["Купить молоко"]

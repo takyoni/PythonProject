@@ -41,19 +41,6 @@ def test_today() -> None:
     assert service.handle(1, "/today", NOW) == "На сегодня:\n№1 Позвонить маме — до 05.12 18:00"
 
 
-def test_overdue_lists_missed_open_tasks() -> None:
-    service = TodoService()
-    service.handle(1, "/add дом Оплатить счёт сегодня 9:00", NOW)
-    service.handle(1, "/add дом Позвонить маме завтра 10:00", NOW)
-    service.handle(1, "/add работа Сдать отчёт сегодня 8:00", NOW)
-    service.handle(1, "/done 3", NOW)
-
-    reply = service.handle(1, "/overdue", NOW)
-
-    # Выполненная задача не просрочена, а будущая ещё не.
-    assert reply == "Просроченные:\n№1 Оплатить счёт — до 05.12 09:00 (просрочена)"
-
-
 def test_overdue_task_is_marked() -> None:
     service = TodoService()
 
