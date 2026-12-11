@@ -1,33 +1,32 @@
-"""Главный цикл бота: забирает сообщения из Telegram и отвечает на них."""
+"""Запуск бота: сообщения принимает библиотека aiogram и передаёт в TodoService."""
 
+import asyncio
+import logging
 import sys
-import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
-from typing import Any, Protocol
 
-from todo_bot import telegram
-from todo_bot.errors import RateLimited, TelegramError, TelegramFatal, TodoError
+from aiogram import Bot, Dispatcher
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramRetryAfter, TelegramUnauthorizedError
+from aiogram.types import Message
+
+from todo_bot.errors import ConfigError, TodoError
 from todo_bot.service import TodoService
 from todo_bot.settings import Settings, load_settings
 
+# Как часто проверять, не пора ли отправить напоминание.
+CHECK_SECONDS = 15
 # Сколько ждать перед новой попыткой, если Telegram недоступен.
 RETRY_SECONDS = 5
 # Больше этого Telegram в одном сообщении не принимает.
 MAX_MESSAGE_CHARS = 4096
 
-
-class TelegramApi(Protocol):
-    """Что боту нужно от Telegram: два метода.
-
-    Настоящий модуль telegram и fake в тестах умеют одно и то же, поэтому
-    бот работает с обоими.
-    """
-
-    def get_updates(self, token: str, offset: int) -> list[dict[str, Any]]: ...
-
-    def send_message(self, token: str, chat_id: int, text: str) -> None: ...
+# Функция «отправить текст в чат». Тесты подставляют вместо неё свою.
+Send = Callable[[int, str], Awaitable[None]]
+# Функция «подождать N секунд».
+Sleep = Callable[[float], Awaitable[None]]
 
 
 def now_in(settings: Settings) -> datetime:
@@ -35,78 +34,100 @@ def now_in(settings: Settings) -> datetime:
     return datetime.now(settings.timezone)
 
 
-def run(
+def make_bot(settings: Settings) -> Bot:
+    """Подключение к Telegram: напрямую или через прокси."""
+    if settings.proxy is None:
+        return Bot(settings.bot_token)
+    return Bot(settings.bot_token, session=AiohttpSession(proxy=settings.proxy))
+
+
+async def check_token(bot: Bot) -> None:
+    """Проверяет токен и связь до запуска, чтобы сразу объяснить проблему."""
+    try:
+        await bot.me()
+    except TelegramUnauthorizedError as error:
+        raise ConfigError(
+            f"Telegram не принимает токен TELEGRAM_BOT_TOKEN: {error.message}"
+        ) from None
+    except Exception as error:
+        # Сюда попадает любая ошибка связи: нет сети или не отвечает прокси.
+        raise ConfigError(
+            f"Telegram недоступен: {error}. "
+            "Проверьте доступ к api.telegram.org и настройку прокси TELEGRAM_PROXY."
+        ) from None
+
+
+async def run(service: TodoService, settings: Settings) -> None:
+    """Запускает бота, а после остановки закрывает соединение с Telegram."""
+    bot = make_bot(settings)
+    try:
+        await check_token(bot)
+        await serve(bot, service, settings)
+    finally:
+        await bot.session.close()
+
+
+async def serve(bot: Bot, service: TodoService, settings: Settings) -> None:
+    """Принимает сообщения и отправляет напоминания, пока бот не остановят."""
+    dispatcher = Dispatcher()
+
+    @dispatcher.message()
+    async def on_message(message: Message) -> None:
+        # Чужим чатам не отвечаем. На сообщения без текста тоже.
+        allowed = not settings.allowed_chats or message.chat.id in settings.allowed_chats
+        if allowed and message.text:
+            reply = fit_message(service.handle(message.chat.id, message.text, now_in(settings)))
+            await message.answer(reply)
+
+    async def send_text(chat_id: int, text: str) -> None:
+        await bot.send_message(chat_id, text)
+
+    # Два дела работают одновременно: приём сообщений и напоминания.
+    asyncio.create_task(run_reminders(service, settings, send_text))
+    await dispatcher.start_polling(bot)
+
+
+async def run_reminders(
     service: TodoService,
     settings: Settings,
+    send: Send,
+    sleep: Sleep = asyncio.sleep,
     clock: Callable[[], datetime] | None = None,
-    pause: Callable[[float], None] = time.sleep,
-    api: TelegramApi = telegram,
 ) -> None:
-    """Работает бесконечно, пока её не остановят (Ctrl+C) или не закончится токен.
+    """Работает бесконечно: отправляет напоминания, время которых наступило.
 
-    clock, pause и api нужны тестам: туда подставляют fake-объекты вместо
-    настоящего времени, ожидания и Telegram.
+    sleep и clock нужны тестам: туда подставляют подмены вместо настоящего
+    ожидания и времени.
     """
     if clock is None:
         clock = partial(now_in, settings)
-    offset = 0  # 0 — «отдай всё, что накопилось»; дальше — номер следующего обновления
     while True:
         try:
-            send_reminders(service, settings.bot_token, clock(), api)
-            updates = api.get_updates(settings.bot_token, offset)
-            for update in updates:
-                # Такой offset подтверждает, что обновление обработано, и Telegram
-                # его больше не пришлёт.
-                offset = update["update_id"] + 1
-                answer_update(service, settings, update, clock(), api)
-        except RateLimited as error:
-            pause(error.seconds)
-        except TelegramFatal:
-            # С этим бот сам не справится. Выходим: main() объяснит причину.
-            raise
-        except TelegramError as error:
-            print(f"Проблема с Telegram: {error}. Новая попытка через {RETRY_SECONDS} с.", flush=True)
-            pause(RETRY_SECONDS)
+            await send_due_reminders(service, clock(), send)
+        except TelegramRetryAfter as error:
+            # Telegram просит подождать. Напоминание осталось в списке и уйдёт дальше.
+            await sleep(error.retry_after)
+        except Exception as error:
+            # Цикл не должен останавливаться молча: пишем об ошибке и пробуем снова.
+            print(
+                f"Проблема с отправкой напоминаний: {error}."
+                f" Новая попытка через {RETRY_SECONDS} с.",
+                flush=True,
+            )
+            await sleep(RETRY_SECONDS)
+        await sleep(CHECK_SECONDS)
 
 
-def send_reminders(service: TodoService, token: str, now: datetime, api: TelegramApi) -> None:
-    """Отправляет напоминания, время которых наступило."""
+async def send_due_reminders(service: TodoService, now: datetime, send: Send) -> None:
+    """Один проход: отправляет напоминания, время которых наступило."""
     reminders = service.due_reminders(now)
     for reminder in reminders:
-        api.send_message(token, reminder.chat_id, reminder.text)
+        await send(reminder.chat_id, reminder.text)
         service.mark_sent(reminder)
     if reminders:
         warning = service.save()
         if warning:
             print(warning.strip(), flush=True)
-
-
-def answer_update(
-    service: TodoService,
-    settings: Settings,
-    update: dict[str, Any],
-    now: datetime,
-    api: TelegramApi,
-) -> None:
-    """Отвечает на одно сообщение, если оно текстовое и из разрешённого чата."""
-    message = extract_message(update)
-    if message is None:
-        return
-    chat_id, text = message
-    if settings.allowed_chats and chat_id not in settings.allowed_chats:
-        return
-    reply = fit_message(service.handle(chat_id, text, now))
-    api.send_message(settings.bot_token, chat_id, reply)
-
-
-def extract_message(update: dict[str, Any]) -> tuple[int, str] | None:
-    """Достаёт из обновления номер чата и текст. Если это не текст — None."""
-    message = update.get("message") or {}
-    chat = message.get("chat") or {}
-    text = message.get("text")
-    if not isinstance(text, str):
-        return None
-    return int(chat["id"]), text
 
 
 def fit_message(text: str) -> str:
@@ -118,19 +139,15 @@ def fit_message(text: str) -> str:
 
 def main() -> int:
     """Запускает бота. Это входная точка команды todo-bot."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         settings = load_settings()
         service = TodoService(settings.storage_path)
+        asyncio.run(run(service, settings))
     except TodoError as error:
-        # Настройки заданы неверно или файл с задачами повреждён.
+        # Настройки заданы неверно, Telegram недоступен или файл с задачами повреждён.
         print(f"Не могу запустить бота: {error}", file=sys.stderr)
         return 1
-    print("Бот запущен. Для остановки нажмите Ctrl+C.", flush=True)
-    try:
-        run(service, settings)
-    except TelegramFatal as error:
-        print(f"Останавливаюсь: {error}", file=sys.stderr)
-        return 1
     except KeyboardInterrupt:
-        print("\nБот остановлен.", flush=True)
+        print("\nБот остановлен.")
     return 0

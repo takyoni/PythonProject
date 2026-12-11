@@ -1,193 +1,143 @@
-"""Проверки главного цикла: без Telegram и без настоящего времени."""
+"""Проверки отправки напоминаний. Telegram заменён функцией-заглушкой."""
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
+from aiogram.methods import GetMe
 
-from todo_bot.bot import RETRY_SECONDS, answer_update, extract_message, fit_message, run
-from todo_bot.errors import RateLimited, TelegramError, TelegramFatal
+from todo_bot.bot import (
+    CHECK_SECONDS,
+    RETRY_SECONDS,
+    fit_message,
+    make_bot,
+    run_reminders,
+    send_due_reminders,
+)
 from todo_bot.service import TodoService
 from todo_bot.settings import Settings
 
-NOW = datetime(2026, 12, 7, 12, 0)
+NOW = datetime(2026, 12, 11, 12, 0)
 REMIND_TIME = NOW + timedelta(hours=1)
-REMINDER_TEXT = "Напоминание: №1 Позвонить маме — до 07.12 14:00"
+REMINDER_TEXT = "Напоминание: №1 Позвонить маме — до 11.12 14:00"
 
 
 class StopTest(Exception):
     """Заготовки кончились: эта ошибка останавливает цикл в тесте."""
 
 
-class FakeTelegram:
-    """Вместо Telegram: выдаёт заготовленные обновления и записывает отправленное."""
+class FakeSend:
+    """Вместо отправки в Telegram: записывает текст и может поднять ошибку."""
 
-    def __init__(self) -> None:
-        # Что вернёт следующий get_updates: список обновлений или исключение.
-        self.updates: list[object] = []
-        # Что сделает следующий send_message: None — отправит, иначе исключение.
-        self.replies: list[object] = []
-        self.offsets: list[int] = []
+    def __init__(self, *failures: Exception) -> None:
+        self.failures = list(failures)
         self.sent: list[tuple[int, str]] = []
 
-    def get_updates(self, token: str, offset: int) -> list[dict[str, Any]]:
-        self.offsets.append(offset)
-        return list(self._take(self.updates))
-
-    def send_message(self, token: str, chat_id: int, text: str) -> None:
-        self._take(self.replies)
+    async def __call__(self, chat_id: int, text: str) -> None:
+        if self.failures:
+            raise self.failures.pop(0)
         self.sent.append((chat_id, text))
-
-    def _take(self, queue: list[object]) -> Any:
-        """Забирает следующий заготовленный ответ: исключение поднимается."""
-        if not queue:
-            raise StopTest
-        item = queue.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
 
 
 def make_settings(tmp_path: Path) -> Settings:
-    """Настройки бота, которому разрешён только чат 1."""
-    return Settings(
-        bot_token="1:abc",
-        allowed_chats=frozenset({1}),
-        timezone=ZoneInfo("Asia/Yekaterinburg"),
-        storage_path=tmp_path / "tasks.json",
-    )
+    return Settings("1:abc", frozenset(), ZoneInfo("Asia/Yekaterinburg"), tmp_path / "tasks.json")
 
 
-def message(update_id: int, chat_id: int, text: str) -> dict[str, Any]:
-    """Обновление с текстовым сообщением — в том же виде, что присылает Telegram."""
-    return {"update_id": update_id, "message": {"chat": {"id": chat_id}, "text": text}}
-
-
-def never_pause(seconds: float) -> None:
-    raise AssertionError("Ждать в этом тесте не должны")
-
-
-def at(moment: datetime) -> Callable[[], datetime]:
-    return lambda: moment
-
-
-def test_bot_answers_messages_and_moves_offset(tmp_path: Path) -> None:
-    api = FakeTelegram()
-    api.updates += [[message(10, 1, "/add дом Купить молоко"), message(11, 1, "/list")]]
-    api.replies += [None, None]
-
-    with pytest.raises(StopTest):
-        run(TodoService(), make_settings(tmp_path), clock=at(NOW), pause=never_pause, api=api)
-
-    # Первый запрос с нулём, второй — с номером после последнего обновления.
-    assert api.offsets == [0, 12]
-    assert api.sent == [
-        (1, "Добавил: №1 Купить молоко"),
-        (1, "Открытые задачи:\n№1 Купить молоко"),
-    ]
-
-
-def test_bot_sends_reminder_once(tmp_path: Path) -> None:
-    service = TodoService()
+def service_with_reminder(tmp_path: Path) -> TodoService:
+    """Бот с одной задачей, напоминание о которой наступает в REMIND_TIME."""
+    service = TodoService(tmp_path / "tasks.json")
     service.handle(1, "/add дом Позвонить маме через 2ч", NOW)
-    api = FakeTelegram()
-    api.updates += [[], []]
-    api.replies += [None]
+    return service
 
-    with pytest.raises(StopTest):
-        run(service, make_settings(tmp_path), clock=at(REMIND_TIME), pause=never_pause, api=api)
 
-    assert api.sent == [(1, REMINDER_TEXT)]
+def fake_sleep(sleeps: list[float], calls_before_stop: int) -> Callable[[float], Awaitable[None]]:
+    """Подмена ожидания: записывает секунды, а после N вызовов останавливает цикл."""
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) >= calls_before_stop:
+            raise StopTest
+
+    return sleep
+
+
+def test_due_reminders_are_sent_and_marked(tmp_path: Path) -> None:
+    service = service_with_reminder(tmp_path)
+    send = FakeSend()
+
+    asyncio.run(send_due_reminders(service, REMIND_TIME, send))
+    asyncio.run(send_due_reminders(service, REMIND_TIME, send))
+
+    # Второй проход ничего не отправляет: напоминание уже отмечено отправленным.
+    assert send.sent == [(1, REMINDER_TEXT)]
 
 
 def test_reminder_is_retried_after_network_error(tmp_path: Path) -> None:
-    service = TodoService()
-    service.handle(1, "/add дом Позвонить маме через 2ч", NOW)
-    api = FakeTelegram()
-    api.replies += [TelegramError("Telegram недоступен: нет сети"), None]
-    api.updates += [[]]
+    service = service_with_reminder(tmp_path)
+    send = FakeSend(TelegramNetworkError(method=GetMe(), message="нет сети"))
     sleeps: list[float] = []
 
     with pytest.raises(StopTest):
-        run(service, make_settings(tmp_path), clock=at(REMIND_TIME), pause=sleeps.append, api=api)
+        asyncio.run(
+            run_reminders(
+                service,
+                make_settings(tmp_path),
+                send,
+                sleep=fake_sleep(sleeps, 3),
+                clock=lambda: REMIND_TIME,
+            )
+        )
 
-    # Первая отправка не удалась. Бот подождал и напоминание дошло со второй попытки.
-    assert sleeps == [RETRY_SECONDS]
-    assert api.sent == [(1, REMINDER_TEXT)]
+    # Первая отправка не удалась. Бот подождал, и напоминание дошло со второй попытки.
+    assert send.sent == [(1, REMINDER_TEXT)]
+    assert sleeps == [RETRY_SECONDS, CHECK_SECONDS, CHECK_SECONDS]
 
 
 def test_rate_limit_waits_as_long_as_telegram_asks(tmp_path: Path) -> None:
-    service = TodoService()
-    service.handle(1, "/add дом Позвонить маме через 2ч", NOW)
-    api = FakeTelegram()
-    api.replies += [RateLimited(12), None]
-    api.updates += [[]]
+    service = service_with_reminder(tmp_path)
+    send = FakeSend(TelegramRetryAfter(method=GetMe(), message="Too Many Requests", retry_after=12))
     sleeps: list[float] = []
 
     with pytest.raises(StopTest):
-        run(service, make_settings(tmp_path), clock=at(REMIND_TIME), pause=sleeps.append, api=api)
+        asyncio.run(
+            run_reminders(
+                service,
+                make_settings(tmp_path),
+                send,
+                sleep=fake_sleep(sleeps, 3),
+                clock=lambda: REMIND_TIME,
+            )
+        )
 
-    assert sleeps == [12]
-    assert api.sent == [(1, REMINDER_TEXT)]
+    assert send.sent == [(1, REMINDER_TEXT)]
+    assert sleeps == [12, CHECK_SECONDS, CHECK_SECONDS]
 
 
-def test_network_error_while_polling_is_retried(tmp_path: Path) -> None:
-    api = FakeTelegram()
-    api.updates += [TelegramError("Telegram недоступен: нет сети"), [message(1, 1, "/help")]]
-    api.replies += [None]
+def test_reminder_loop_survives_proxy_failure(tmp_path: Path) -> None:
+    # Нерабочий прокси поднимает ошибку библиотеки, а не ошибку Telegram.
+    service = service_with_reminder(tmp_path)
+    send = FakeSend(OSError("Couldn't connect to proxy"))
     sleeps: list[float] = []
 
     with pytest.raises(StopTest):
-        run(TodoService(), make_settings(tmp_path), clock=at(NOW), pause=sleeps.append, api=api)
+        asyncio.run(
+            run_reminders(
+                service,
+                make_settings(tmp_path),
+                send,
+                sleep=fake_sleep(sleeps, 2),
+                clock=lambda: REMIND_TIME,
+            )
+        )
 
-    assert sleeps == [RETRY_SECONDS]
-    assert len(api.sent) == 1
-
-
-def test_fatal_error_stops_the_bot(tmp_path: Path) -> None:
-    api = FakeTelegram()
-    api.updates += [TelegramFatal("Telegram: Unauthorized")]
-
-    # Неверный токен повторами не исправить: цикл выходит с ошибкой.
-    with pytest.raises(TelegramFatal):
-        run(TodoService(), make_settings(tmp_path), clock=at(NOW), pause=never_pause, api=api)
-
-
-def test_failed_update_is_not_repeated(tmp_path: Path) -> None:
-    # Ответ на /add не ушёл. Обновление всё равно подтверждено, иначе задача
-    # создалась бы второй раз.
-    service = TodoService()
-    api = FakeTelegram()
-    api.updates += [[message(10, 1, "/add дом Купить молоко")], [message(11, 1, "/list")]]
-    api.replies += [TelegramError("Telegram недоступен"), None]
-    sleeps: list[float] = []
-
-    with pytest.raises(StopTest):
-        run(service, make_settings(tmp_path), clock=at(NOW), pause=sleeps.append, api=api)
-
-    assert sleeps == [RETRY_SECONDS]
-    # Второй запрос ушёл с номером 11, а не с нулём: обновление не повторилось.
-    assert api.offsets == [0, 11, 12]
-    assert api.sent == [(1, "Открытые задачи:\n№1 Купить молоко")]
-
-
-def test_foreign_chat_is_ignored(tmp_path: Path) -> None:
-    api = FakeTelegram()
-
-    # Разрешён только чат 1, а сообщение из чата 2.
-    answer_update(TodoService(), make_settings(tmp_path), message(1, 2, "/add дом Чужая"), NOW, api)
-
-    assert api.sent == []
-
-
-def test_only_text_messages_are_taken() -> None:
-    sticker = {"update_id": 1, "message": {"chat": {"id": 1}, "sticker": {"file_id": "x"}}}
-
-    assert extract_message(sticker) is None
-    assert extract_message(message(2, 1, "привет")) == (1, "привет")
+    assert send.sent == []
+    assert sleeps == [RETRY_SECONDS, CHECK_SECONDS]
 
 
 def test_long_reply_is_cut_to_telegram_limit() -> None:
@@ -195,3 +145,13 @@ def test_long_reply_is_cut_to_telegram_limit() -> None:
 
     assert fit_message(short) is short
     assert len(fit_message("а" * 5000)) == 4096
+
+
+def test_bot_uses_proxy_setting(tmp_path: Path) -> None:
+    plain = make_bot(make_settings(tmp_path))
+    behind_proxy = make_bot(replace(make_settings(tmp_path), proxy="socks5://127.0.0.1:1080"))
+
+    assert isinstance(plain.session, AiohttpSession)
+    assert isinstance(behind_proxy.session, AiohttpSession)
+    assert plain.session.proxy is None
+    assert behind_proxy.session.proxy == "socks5://127.0.0.1:1080"
